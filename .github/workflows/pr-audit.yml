@@ -86,15 +86,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PASS: ${{ fromJSON(steps.audit.outputs.structured_output || '{}').pass }}
           REASONS: ${{ fromJSON(steps.audit.outputs.structured_output || '{}').reasons }}
         run: |
           if [ "$PASS" = "true" ]; then
             # Guard: a change to .github/ (workflows, including secret-check) or a line using the
             # "secret-check: allow" escape is never merged automatically; Dominick merges it.
-            gh pr diff "$PR" --name-only > files.txt
-            gh pr diff "$PR" > change.diff
-            if grep -q '^\.github/' files.txt || grep -q '^+.*secret-check: allow' change.diff; then
+            # Read from git (the checkout above has the full history), not from GitHub's diff call: that
+            # call refuses a pull request of more than 300 files, which failed this step after a pass
+            # (project-dont-pick-me pull request 498, 2026-12-06).
+            # Attributes come from an empty tree, so a .gitattributes in the pull request cannot hide a file's
+            # lines. ".github/ changed" is asked of git by path (no renames), so a file moved out of .github/ or
+            # a name git prints in quotes counts too. grep -a: a stray NUL byte does not hide the allow words.
+            empty=$(git hash-object -t tree /dev/null)
+            git --attr-source="$empty" diff --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" > change.diff
+            if ! git diff --quiet --no-renames "$BASE_SHA...$HEAD_SHA" -- .github/ || grep -qa '^+.*secret-check: allow' change.diff; then
               printf 'Claude Code audit: **pass**, but **not merged**: this pull request changes .github/ or uses `secret-check: allow`. Dominick merges it.\n\n%s\n' "$REASONS" > body.md
               gh pr comment "$PR" --body-file body.md
               exit 0
